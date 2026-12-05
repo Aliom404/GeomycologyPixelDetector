@@ -1,0 +1,84 @@
+name: Build Rust Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust y target ARM64 para Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Instalar cargo-apk
+        run: cargo install cargo-apk --locked
+
+      - name: Preparar Android SDK, NDK y compilar APK
+        run: |
+          set -euo pipefail
+
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          unset ANDROID_SDK_ROOT
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          fi
+
+          # Asegurar platform 34 y build-tools 34.0.0 (incluye aapt, zipalign y apksigner)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+          fi
+
+          # Quitar versiones de build-tools sin aapt (35+) para evitar fallos en cargo-apk
+          for dir in "$ANDROID_HOME"/build-tools/*; do
+            if [ -d "$dir" ] && [ ! -f "$dir/aapt" ]; then
+              echo "Removiendo build-tools sin aapt: $dir"
+              sudo rm -rf "$dir"
+            fi
+          done
+
+          # Localizar un NDK válido que contenga source.properties
+          NDK_PROPS="$(find "$ANDROID_HOME/ndk" -maxdepth 2 -name "source.properties" 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$NDK_PROPS" ] && [ -n "$SDKMANAGER" ]; then
+            "$SDKMANAGER" "ndk;26.3.11579264"
+            NDK_PROPS="$(find "$ANDROID_HOME/ndk" -maxdepth 2 -name "source.properties" 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+
+          if [ -z "$NDK_PROPS" ]; then
+            echo "ERROR: No se encontró Android NDK con source.properties en $ANDROID_HOME"
+            exit 1
+          fi
+
+          export ANDROID_NDK_ROOT="$(dirname "$NDK_PROPS")"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT"
+
+          cargo apk build --release
+
+          mkdir -p dist
+          find target -path "*/release/apk/*.apk" -exec cp {} dist/ \;
+
+          APK_FILE="$(ls dist/*.apk | head -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if ! "$APKSIGNER" verify "$APK_FILE" >/dev/null 2>&1; then
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            "$APKSIGNER" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android "$APK_FILE"
+          fi
+
+          ls -lh dist/*.apk
+
+      - name: Subir APK descargable
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-android-demo-apk
+          path: dist/*.apk
+          if-no-files-found: error
