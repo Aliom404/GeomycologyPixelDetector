@@ -1,4 +1,0 @@
-/target
-/dist
-*.keystore
-**/*.rs.bk
