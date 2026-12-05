@@ -26,11 +26,18 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add aarch64-linux-android armv7-linux-androideabi
-          cargo install cargo-ndk --locked
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Compilar motor Rust
         working-directory: rust
-        run: cargo ndk -t arm64-v8a -t armeabi-v7a -p 26 -o ../app/src/main/jniLibs build --release
+        run: |
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$TOOLCHAIN/armv7a-linux-androideabi26-clang"
+          cargo build --release --target aarch64-linux-android
+          cargo build --release --target armv7-linux-androideabi
+          install -D target/aarch64-linux-android/release/libgeoml.so ../app/src/main/jniLibs/arm64-v8a/libgeoml.so
+          install -D target/armv7-linux-androideabi/release/libgeoml.so ../app/src/main/jniLibs/armeabi-v7a/libgeoml.so
       - name: Generar y verificar APK
         working-directory: .
         run: |
